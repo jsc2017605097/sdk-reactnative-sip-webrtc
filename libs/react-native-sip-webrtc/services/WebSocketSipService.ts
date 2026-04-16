@@ -34,9 +34,6 @@ export class WebSocketSipService {
   private registerAuthTried: boolean = false; // Tránh loop 401 cho REGISTER
   private lastRegisterNonce: string = ''; // Lưu nonce đã thử để tránh loop
   private registerUriFormatTried: number = 0; // Track URI format đã thử (0=chưa, 1=sip:server, 2=sip:user@server, 3=server only, 4=sip:server no qop in header)
-  // Domain dùng cho AUTH (thường là IP nội bộ / realm thật trên Kamailio, ví dụ 172.16.91.100)
-  // Khác với serverIp (vts.telehub.vn) dùng cho SIP Server / WebSocket.
-  private authDomain: string | null = null;
   
   private callStateListeners: Map<string, (callInfo: CallInfo) => void> = new Map();
   private navigationRef: any = null;
@@ -101,7 +98,8 @@ export class WebSocketSipService {
       
       // Người dùng nhập serverIp = host hoặc host:port (vd: abc.com hoặc abc.com:8443)
       // WebSocket luôn connect tới wss://<serverIp> (không tự thêm/sửa port)
-      const wsUrl = `wss://${config.serverIp}`;
+      const wsProtocol = config.useTls !== false ? 'wss' : 'ws';
+      const wsUrl = `${wsProtocol}://${config.serverIp}`;
       
       console.log('🔌 Connecting WebSocket SIP Service');
       console.log('🔌 URL:', wsUrl);
@@ -229,10 +227,7 @@ export class WebSocketSipService {
       const branch = this.generateBranch();
       const fakeDomain = `${this.generateTag()}.invalid`;
 
-      // Domain cho From/To:
-      // - Nếu đã biết authDomain (vd: 172.16.91.100) thì dùng giống Domain trong MicroSIP
-      // - Còn không thì fallback về serverIp (vts.telehub.vn)
-      const domainForFromTo = this.authDomain || this.config.serverIp;
+      const domainForFromTo = this.config.sipDomain || this.config.serverIp;
 
       const fromUri = `sip:${this.config.extension}@${domainForFromTo}`;
       const toUri = `sip:${this.config.extension}@${domainForFromTo}`;
@@ -240,7 +235,7 @@ export class WebSocketSipService {
 
       const register = [
         `REGISTER sip:${this.config.serverIp} SIP/2.0`,
-        `Via: SIP/2.0/WSS ${fakeDomain};branch=${branch}`,
+        `Via: SIP/2.0/${this.config.useTls !== false ? 'WSS' : 'WS'} ${fakeDomain};branch=${branch}`,
         `Max-Forwards: 69`,
         `To: <${toUri}>`,
         `From: <${fromUri}>;tag=${this.registerTag}`,
@@ -355,21 +350,7 @@ export class WebSocketSipService {
       const nonceMatch = wwwAuthLine.match(/nonce="([^"]+)"/i);
       const qopMatch = wwwAuthLine.match(/qop="([^"]+)"/i);
 
-      // ✅ OVERRIDE REALM THEO YÊU CẦU:
-      // - Kamailio trả về realm="vts.telehub.vn"
-      // - Nhưng packet MicroSIP thành công dùng realm="172.16.91.100"
-      // → Ta vẫn giữ SIP server là vts.telehub.vn, nhưng realm dùng 172.16.91.100 để tính Digest
-      const originalRealm = realmMatch ? realmMatch[1] : this.config.serverIp;
-      let realm = originalRealm;
-      if (originalRealm === 'vts.telehub.vn') {
-        realm = '172.16.91.100';
-        console.log('🔁 OVERRIDE REALM for REGISTER Digest:', {
-          originalRealm,
-          usedRealm: realm,
-        });
-      }
-      // Lưu authDomain để dùng cho From/To URI (giống ô Domain trong MicroSIP)
-      this.authDomain = realm;
+      const realm = realmMatch ? realmMatch[1] : (this.config.sipDomain || this.config.serverIp);
       const nonce = nonceMatch ? nonceMatch[1] : '';
       const qop = qopMatch ? qopMatch[1] : 'auth';
 
@@ -475,7 +456,7 @@ export class WebSocketSipService {
       const newBranch = this.generateBranch();
       const fakeDomain = `${this.generateTag()}.invalid`;
 
-      const domainForFromTo = this.authDomain || this.config.serverIp;
+      const domainForFromTo = this.config.sipDomain || this.config.serverIp;
       const fromUri = `sip:${this.config.extension}@${domainForFromTo}`;
       const toUri = `sip:${this.config.extension}@${domainForFromTo}`;
       const contactUri = `sip:${this.config.extension}@${fakeDomain};transport=ws`;
@@ -521,7 +502,7 @@ export class WebSocketSipService {
       
       const ack401 = [
         `ACK ${toUriFrom401} SIP/2.0`,
-        `Via: SIP/2.0/WSS ${fakeDomain};branch=${originalBranch}`, // Dùng branch của REGISTER gốc
+        `Via: SIP/2.0/${this.config!.useTls !== false ? 'WSS' : 'WS'} ${fakeDomain};branch=${originalBranch}`,
         `Max-Forwards: 69`,
         `To: <${toUriFrom401}>;tag=${toTagFrom401}`,
         `From: <${fromUri}>;tag=${this.registerTag}`,
@@ -539,7 +520,7 @@ export class WebSocketSipService {
 
       const register = [
         `REGISTER sip:${this.config.serverIp} SIP/2.0`,
-        `Via: SIP/2.0/WSS ${fakeDomain};branch=${newBranch}`,
+        `Via: SIP/2.0/${this.config!.useTls !== false ? 'WSS' : 'WS'} ${fakeDomain};branch=${newBranch}`,
         `Max-Forwards: 69`,
         `To: <${toUri}>`,
         `From: <${fromUri}>;tag=${this.registerTag}`,
@@ -665,6 +646,12 @@ export class WebSocketSipService {
 
       console.log('📥 200 OK for method:', method, 'CSeq:', cseqNumber);
 
+      if (method === 'REGISTER') {
+        console.log('✅ 200 OK for REGISTER - SIP registration successful!');
+        this.isSipRegistered = true;
+        return;
+      }
+
       if (method === 'INVITE') {
         console.log('✅ 200 OK for INVITE - Call answered!');
 
@@ -689,33 +676,6 @@ export class WebSocketSipService {
       console.log('🔐 407 Proxy Authentication Required');
       this.handle407ProxyAuth(message);
       return;
-    }
-
-    // 200 OK - phân biệt INVITE vs BYE bằng CSeq
-    if (statusLine.includes('200 OK')) {
-      const cseqMatch = message.match(/CSeq: \d+ (\w+)/);
-      const method = cseqMatch ? cseqMatch[1] : '';
-      
-      console.log('📥 200 OK for method:', method);
-      
-      if (method === 'INVITE') {
-        console.log('✅ 200 OK for INVITE - Call answered!');
-        
-        // Check if already handled (prevent duplicate processing)
-        if (this.answered200OK) {
-          console.log('⚠️ Ignoring duplicate 200 OK (already handled)');
-          // Still send ACK
-          this.sendAck(message);
-          return;
-        }
-        
-        this.handle200OK(message);
-        return;
-      } else if (method === 'BYE') {
-        console.log('✅ 200 OK for BYE - Call ended confirmed');
-        // Ignore, just confirmation
-        return;
-      }
     }
 
     // 480 Temporarily Unavailable
