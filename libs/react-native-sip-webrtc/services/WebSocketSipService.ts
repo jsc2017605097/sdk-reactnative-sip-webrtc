@@ -345,7 +345,7 @@ export class WebSocketSipService {
       }
 
       // Parse WWW-Authenticate header
-      // WWW-Authenticate: Digest realm="vts.telehub.vn", nonce="...", qop="auth", algorithm=MD5
+      // WWW-Authenticate: Digest realm="...", nonce="...", qop="auth", algorithm=MD5
       const realmMatch = wwwAuthLine.match(/realm="([^"]+)"/i);
       const nonceMatch = wwwAuthLine.match(/nonce="([^"]+)"/i);
       const qopMatch = wwwAuthLine.match(/qop="([^"]+)"/i);
@@ -636,6 +636,12 @@ export class WebSocketSipService {
         this.handle401RegisterAuth(message);
         return;
       }
+
+      if (method === 'INVITE') {
+        console.log('🔐 401 Unauthorized for INVITE (Asterisk-style auth)');
+        this.handle401InviteAuth(message);
+        return;
+      }
     }
 
    // 200 OK - phân biệt INVITE vs BYE bằng CSeq
@@ -855,8 +861,8 @@ export class WebSocketSipService {
       }
       
       const ack = [
-        `ACK ${contactUri} SIP/2.0`,  // ← FIX: Dùng Contact URI!
-        `Via: SIP/2.0/WSS ${this.generateTag()}.invalid;branch=${this.generateBranch()}`,
+        `ACK ${contactUri} SIP/2.0`,
+        `Via: SIP/2.0/${this.config!.useTls !== false ? 'WSS' : 'WS'} ${this.generateTag()}.invalid;branch=${this.generateBranch()}`,
         `Max-Forwards: 69`,
         `To: <${toUri}>;tag=${toTag}`,  // To header vẫn giữ nguyên
         `From: <${fromUri}>;tag=${this.tag}`,
@@ -1015,9 +1021,11 @@ export class WebSocketSipService {
 
       // Step 1: Create RTCPeerConnection (theo Angular spec)
       console.log('🎤 Step 1: Creating RTCPeerConnection...');
+      const defaultStun = ['stun:stun.l.google.com:19302'];
+      const iceServers = (this.config.stunServers || defaultStun).map(url => ({ urls: url }));
       this.pc = new RTCPeerConnection({
-        iceServers: [{urls: 'stun:ice.telehub.vn:3478'}],
-        rtcpMuxPolicy: 'require', // Theo Angular spec
+        iceServers,
+        rtcpMuxPolicy: 'require',
       });
       console.log('✅ RTCPeerConnection created');
 
@@ -1151,23 +1159,19 @@ export class WebSocketSipService {
       const toUri = `sip:${toNumber}@${this.config.serverIp}`;
       const fakeDomain = `${this.generateTag()}.invalid`;
 
-      // Domain dùng cho SIP URI trong INVITE:
-      // - Nếu đã biết authDomain (vd: 172.16.91.100) thì dùng giống JsSIP (INVITE sip:1005@172.16.91.100)
-      // - WebSocket vẫn kết nối qua serverIp (vts.telehub.vn)
-      const inviteDomain = this.authDomain || this.config.serverIp;
+      const inviteDomain = this.config.sipDomain || this.config.serverIp;
       const toSipUri = `sip:${toNumber}@${inviteDomain}`;
       const fromSipUri = `sip:${this.config.extension}@${inviteDomain}`;
 
       const invite = [
         `INVITE ${toSipUri} SIP/2.0`,
-        `Via: SIP/2.0/WSS ${fakeDomain};branch=${this.branch}`,
+        `Via: SIP/2.0/${this.config.useTls !== false ? 'WSS' : 'WS'} ${fakeDomain};branch=${this.branch}`,
         `Max-Forwards: 69`,
         `To: <${toSipUri}>`,
         `From: <${fromSipUri}>;tag=${this.tag}`,
         `Call-ID: ${this.callId}`,
         `CSeq: 1 INVITE`,
-        // Contact vẫn để host = serverIp cho WebSocket
-        `Contact: <sip:${this.config.extension}@${this.config.serverIp};transport=ws>`,
+        `Contact: <sip:${this.config.extension}@${fakeDomain};transport=ws>`,
         `Allow: INVITE,ACK,CANCEL,BYE,UPDATE,MESSAGE,OPTIONS,REFER,INFO,NOTIFY`,
         `Supported: path,gruu,outbound`,
         `User-Agent: t3-mobile-app-rn/1.0.0`,
@@ -1217,7 +1221,7 @@ export class WebSocketSipService {
         // Dùng nguyên serverIp (domain hoặc domain:port)
         const bye = [
           `BYE sip:${this.config.extension}@${this.config.serverIp} SIP/2.0`,
-          `Via: SIP/2.0/WSS ${this.generateTag()}.invalid;branch=${this.generateBranch()}`,
+          `Via: SIP/2.0/${this.config!.useTls !== false ? 'WSS' : 'WS'} ${this.generateTag()}.invalid;branch=${this.generateBranch()}`,
           `From: <sip:${this.config.extension}@${this.config.serverIp}>;tag=${this.tag}`,
           `To: <sip:${this.config.extension}@${this.config.serverIp}>`,
           `Call-ID: ${this.callId}`,
@@ -1288,28 +1292,14 @@ export class WebSocketSipService {
       // Parse To tag từ 407 response (cần cho ACK)
       const toHeaderMatch = message.match(/To:\s*<([^>]+)>;tag=([^\s\r\n]+)/i);
       const toTagFrom407 = toHeaderMatch ? toHeaderMatch[2] : '';
-      const inviteDomain = this.authDomain || this.config.serverIp;
+      const inviteDomain = this.config.sipDomain || this.config.serverIp;
       const toUriFrom407 = toHeaderMatch ? toHeaderMatch[1] : `sip:${this.lastDialedNumber}@${inviteDomain}`;
 
-      // Ví dụ:
-      // Proxy-Authenticate: Digest realm="vts.telehub.vn", nonce="...", qop="auth", algorithm=MD5
       const realmMatch = proxyAuthLine.match(/realm="([^"]+)"/i);
       const nonceMatch = proxyAuthLine.match(/nonce="([^"]+)"/i);
       const qopMatch = proxyAuthLine.match(/qop="([^"]+)"/i);
 
-      // ✅ Đồng bộ realm của INVITE với REGISTER:
-      // - Kamailio trả realm="vts.telehub.vn"
-      // - Nhưng REGISTER đang dùng realm thực "172.16.91.100" (authDomain)
-      // → Nếu đã biết authDomain (từ bước REGISTER) thì dùng authDomain cho Digest INVITE
-      const originalRealmForInvite = realmMatch ? realmMatch[1] : this.config.serverIp;
-      let realm = originalRealmForInvite;
-      if (this.authDomain && originalRealmForInvite === 'vts.telehub.vn') {
-        realm = this.authDomain;
-        console.log('🔁 OVERRIDE REALM for INVITE Digest:', {
-          originalRealm: originalRealmForInvite,
-          usedRealm: realm,
-        });
-      }
+      const realm = realmMatch ? realmMatch[1] : (this.config.sipDomain || this.config.serverIp);
 
       const nonce = nonceMatch ? nonceMatch[1] : '';
       const qop = qopMatch ? qopMatch[1] : 'auth';
@@ -1333,7 +1323,7 @@ export class WebSocketSipService {
       const fromUri = `sip:${this.config.extension}@${inviteDomain}`;
       const ack407 = [
         `ACK ${toUriFrom407} SIP/2.0`,
-        `Via: SIP/2.0/WSS ${this.generateTag()}.invalid;branch=${this.branch}`, // Dùng branch của INVITE lần 1
+        `Via: SIP/2.0/${this.config!.useTls !== false ? 'WSS' : 'WS'} ${this.generateTag()}.invalid;branch=${this.branch}`,
         `Max-Forwards: 69`,
         `To: <${toUriFrom407}>;tag=${toTagFrom407}`,
         `From: <${fromUri}>;tag=${this.tag}`,
@@ -1396,13 +1386,13 @@ export class WebSocketSipService {
 
       const invite = [
         `INVITE ${toUri} SIP/2.0`,
-        `Via: SIP/2.0/WSS ${fakeDomain};branch=${newBranch}`,
+        `Via: SIP/2.0/${this.config!.useTls !== false ? 'WSS' : 'WS'} ${fakeDomain};branch=${newBranch}`,
         `Max-Forwards: 69`,
         `To: <${toUri}>`,
         `From: <${fromUri}>;tag=${this.tag}`,
         `Call-ID: ${this.callId}`,
         `CSeq: 2 INVITE`,
-        `Contact: <${fromUri};transport=ws>`,
+        `Contact: <sip:${this.config!.extension}@${fakeDomain};transport=ws>`,
         proxyAuthorization,
         `Allow: INVITE,ACK,CANCEL,BYE,UPDATE,MESSAGE,OPTIONS,REFER,INFO,NOTIFY`,
         `Supported: path,gruu,outbound`,
@@ -1426,6 +1416,122 @@ export class WebSocketSipService {
       // Không đổi state, vẫn đang trong trạng thái calling
     } catch (error) {
       console.error('❌ Error handling 407 Proxy Authentication:', error);
+    }
+  }
+
+  /**
+   * Xử lý 401 Unauthorized cho INVITE (Asterisk PJSIP dùng 401 thay vì 407)
+   */
+  private handle401InviteAuth(message: string) {
+    try {
+      if (!this.config || !this.ws || this.ws.readyState !== WebSocket.OPEN) {
+        console.error('❌ 401 INVITE but WebSocket or config is not ready');
+        return;
+      }
+
+      if (!this.lastDialedNumber) {
+        console.error('❌ 401 INVITE received but lastDialedNumber is null');
+        return;
+      }
+
+      const lines = message.split('\r\n');
+      const wwwAuthLine = lines.find(l => l.toLowerCase().startsWith('www-authenticate:'));
+      if (!wwwAuthLine) {
+        console.error('❌ No WWW-Authenticate header in 401 INVITE');
+        return;
+      }
+
+      const toHeaderMatch = message.match(/To:\s*<([^>]+)>;tag=([^\s\r\n]+)/i);
+      const toTagFrom401 = toHeaderMatch ? toHeaderMatch[2] : '';
+      const inviteDomain = this.config.sipDomain || this.config.serverIp;
+      const toUriFrom401 = toHeaderMatch ? toHeaderMatch[1] : `sip:${this.lastDialedNumber}@${inviteDomain}`;
+
+      const realmMatch = wwwAuthLine.match(/realm="([^"]+)"/i);
+      const nonceMatch = wwwAuthLine.match(/nonce="([^"]+)"/i);
+      const qopMatch = wwwAuthLine.match(/qop="([^"]+)"/i);
+
+      const realm = realmMatch ? realmMatch[1] : (this.config.sipDomain || this.config.serverIp);
+      const nonce = nonceMatch ? nonceMatch[1] : '';
+      const qop = qopMatch ? qopMatch[1] : 'auth';
+
+      if (this.inviteProxyAuthTried && nonce === this.lastInviteNonce) {
+        console.error('❌ 401 INVITE already handled with this nonce, skipping to avoid loop');
+        return;
+      }
+      this.inviteProxyAuthTried = true;
+      this.lastInviteNonce = nonce;
+
+      if (!nonce) {
+        console.error('❌ No nonce in WWW-Authenticate for INVITE');
+        return;
+      }
+
+      const fromUri = `sip:${this.config.extension}@${inviteDomain}`;
+      const fakeDomain = `${this.generateTag()}.invalid`;
+      const wsTransport = this.config.useTls !== false ? 'WSS' : 'WS';
+
+      const ack401 = [
+        `ACK ${toUriFrom401} SIP/2.0`,
+        `Via: SIP/2.0/${wsTransport} ${fakeDomain};branch=${this.branch}`,
+        `Max-Forwards: 69`,
+        `To: <${toUriFrom401}>;tag=${toTagFrom401}`,
+        `From: <${fromUri}>;tag=${this.tag}`,
+        `Call-ID: ${this.callId}`,
+        `CSeq: 1 ACK`,
+        `Content-Length: 0`,
+        '',
+        ''
+      ].join('\r\n');
+
+      console.log('📤 Sending ACK for 401 INVITE...');
+      this.ws.send(ack401);
+
+      const username = this.config.extension;
+      const password = this.config.password;
+      const method = 'INVITE';
+      const toUri = `sip:${this.lastDialedNumber}@${inviteDomain}`;
+      const digestUri = toUri;
+
+      const nc = '00000001';
+      const cnonce = this.generateTag();
+
+      const ha1 = this.md5(`${username}:${realm}:${password}`);
+      const ha2 = this.md5(`${method}:${digestUri}`);
+      const response = this.md5(`${ha1}:${nonce}:${nc}:${cnonce}:${qop}:${ha2}`);
+
+      const newBranch = this.generateBranch();
+      const newFakeDomain = `${this.generateTag()}.invalid`;
+
+      const authorization =
+        `Authorization: Digest username="${username}", realm="${realm}", nonce="${nonce}", uri="${digestUri}", ` +
+        `response="${response}", algorithm=MD5, cnonce="${cnonce}", qop=${qop}, nc=${nc}`;
+
+      const invite = [
+        `INVITE ${toUri} SIP/2.0`,
+        `Via: SIP/2.0/${wsTransport} ${newFakeDomain};branch=${newBranch}`,
+        `Max-Forwards: 69`,
+        `To: <${toUri}>`,
+        `From: <${fromUri}>;tag=${this.tag}`,
+        `Call-ID: ${this.callId}`,
+        `CSeq: 2 INVITE`,
+        `Contact: <sip:${this.config.extension}@${newFakeDomain};transport=ws>`,
+        authorization,
+        `Allow: INVITE,ACK,CANCEL,BYE,UPDATE,MESSAGE,OPTIONS,REFER,INFO,NOTIFY`,
+        `Supported: path,gruu,outbound`,
+        `User-Agent: t3-mobile-app-rn/1.0.0`,
+        `Content-Type: application/sdp`,
+        `Content-Length: ${this.pc?.localDescription?.sdp?.length || 0}`,
+        '',
+        this.pc?.localDescription?.sdp || '',
+      ].join('\r\n');
+
+      setTimeout(() => {
+        this.ws?.send(invite);
+        console.log('✅ INVITE with Authorization sent (after ACK for 401)');
+      }, 50);
+
+    } catch (error) {
+      console.error('❌ Error handling 401 INVITE Authentication:', error);
     }
   }
 
