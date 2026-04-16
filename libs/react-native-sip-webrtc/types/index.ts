@@ -2,6 +2,9 @@ export interface PBXConfig {
   serverIp: string;
   extension: string;
   password: string;
+  useTls?: boolean;
+  stunServers?: string[];
+  sipDomain?: string;
 }
 
 export interface Extension {
@@ -19,6 +22,5 @@ export interface CallInfo {
   direction: 'incoming' | 'outgoing';
   startTime?: Date;
   endTime?: Date;
+  errorMessage?: string;
 }
-
-
