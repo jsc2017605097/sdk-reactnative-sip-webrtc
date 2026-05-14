@@ -99,15 +99,17 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
     <View style={styles.container}>
       <View style={styles.header}>
         <Text style={styles.title}>Đăng nhập PBX</Text>
-        <Text style={styles.subtitle}>Nhập thông tin kết nối PBX của bạn</Text>
+        <Text style={styles.subtitle}>
+          Nhập domain PBX, extension và mật khẩu
+        </Text>
       </View>
 
       <View style={styles.form}>
         <View style={styles.inputContainer}>
-          <Text style={styles.label}>Server IP</Text>
+          <Text style={styles.label}>Domain PBX</Text>
           <TextInput
             style={styles.input}
-            placeholder="192.168.1.100"
+            placeholder="vts.telehub.com.vn"
             placeholderTextColor="#999"
             value={serverIp}
             onChangeText={setServerIp}
@@ -115,6 +117,10 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
             autoCorrect={false}
             keyboardType="default"
           />
+          <Text style={styles.hint}>
+            Chỉ cần domain. App kết nối WSS cổng 4443, path /. Asterisk nội bộ: nhập đủ
+            ví dụ 172.16.2.245:8089/ws
+          </Text>
         </View>
 
         <View style={styles.inputContainer}>
@@ -202,6 +208,12 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: '#DDD',
     color: '#333',
+  },
+  hint: {
+    marginTop: 8,
+    fontSize: 12,
+    color: '#888',
+    lineHeight: 18,
   },
   button: {
     backgroundColor: '#007AFF',

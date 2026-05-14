@@ -1,4 +1,5 @@
 import {PBXConfig, CallInfo, CallState} from '../types';
+import {resolvePbxWebSocketConnection} from './resolvePbxWebSocketUrl';
 import {
   RTCPeerConnection,
   RTCSessionDescription,
@@ -7,6 +8,7 @@ import {
 } from 'react-native-webrtc';
 import CallKeep from 'react-native-callkeep';
 import {PermissionsAndroid, Platform} from 'react-native';
+import {upgradeWebRtcDebugError} from '../utils/webRtcDebugGuard';
 
 /**
  * WebSocket SIP Service
@@ -17,6 +19,8 @@ export class WebSocketSipService {
   private static instance: WebSocketSipService;
   private ws: WebSocket | null = null;
   private config: PBXConfig | null = null;
+  /** Host SIP (không cổng), sau resolve từ serverIp */
+  private sipHost: string = '';
   private pc: RTCPeerConnection | null = null;
   private localStream: MediaStream | null = null;
   private callId: string = '';
@@ -27,6 +31,12 @@ export class WebSocketSipService {
   private lastDialedNumber: string | null = null; // Lưu số vừa gọi để reuse khi proxy auth
   private inviteProxyAuthTried: boolean = false; // Tránh loop 407
   private lastInviteNonce: string = ''; // Lưu nonce 407 cuối cùng để phân biệt retry hợp lệ vs loop
+  /** Dialog sau 200 OK INVITE — dùng cho BYE (RFC 3261) */
+  private remoteContactUri: string = '';
+  /** Giá trị header To đầy đủ từ 200 OK (URI + tag) */
+  private remoteToHeader: string = '';
+  private lastInviteCSeq: number = 1;
+  private recordRoutes: string[] = [];
   private isSipRegistered: boolean = false; // Track SIP registration status
   private registerCSeq: number = 1; // CSeq counter cho REGISTER
   private registerTag: string = ''; // Tag cho REGISTER
@@ -51,6 +61,45 @@ export class WebSocketSipService {
 
   setNavigationRef(ref: any) {
     this.navigationRef = ref;
+  }
+
+  /** Domain/host dùng trong SIP URI (REGISTER, From, To, digest) */
+  private getSipHost(): string {
+    if (!this.config) {
+      return '';
+    }
+    return this.config.sipDomain || this.sipHost || this.config.serverIp.trim();
+  }
+
+  /** Lưu Contact / To / CSeq / Record-Route từ 200 OK INVITE để BYE đúng dialog */
+  private captureDialogFromInviteOk(message: string): void {
+    const contactLine = message.match(/^Contact:\s*(.+)$/im)?.[1]?.trim();
+    if (contactLine) {
+      const angle = contactLine.match(/^<([^>]+)>/);
+      const bare = contactLine.match(/^([^<;>\s]+)/);
+      this.remoteContactUri = (angle?.[1] || bare?.[1] || contactLine).trim();
+    }
+    const toVal = message.match(/^To:\s*(.+)$/im)?.[1]?.trim();
+    if (toVal) {
+      this.remoteToHeader = toVal;
+    }
+    const cseqM = message.match(/CSeq:\s*(\d+)\s+INVITE/i);
+    if (cseqM) {
+      this.lastInviteCSeq = parseInt(cseqM[1], 10);
+    }
+    this.recordRoutes = [];
+    for (const line of message.split(/\r?\n/)) {
+      if (/^Record-Route:/i.test(line)) {
+        this.recordRoutes.push(line.replace(/^Record-Route:\s*/i, '').trim());
+      }
+    }
+  }
+
+  private resetInviteDialog(): void {
+    this.remoteContactUri = '';
+    this.remoteToHeader = '';
+    this.lastInviteCSeq = 1;
+    this.recordRoutes = [];
   }
 
   /**
@@ -95,14 +144,13 @@ export class WebSocketSipService {
     try {
       // LƯU CONFIG để dùng cho calling
       this.config = config;
-      
-      // Người dùng nhập serverIp = host hoặc host:port (vd: abc.com hoặc abc.com:8443)
-      // WebSocket luôn connect tới wss://<serverIp> (không tự thêm/sửa port)
-      const wsProtocol = config.useTls !== false ? 'wss' : 'ws';
-      const wsUrl = `${wsProtocol}://${config.serverIp}`;
-      
+
+      const {wsUrl, sipHost} = resolvePbxWebSocketConnection(config);
+      this.sipHost = sipHost;
+
       console.log('🔌 Connecting WebSocket SIP Service');
       console.log('🔌 URL:', wsUrl);
+      console.log('🔌 SIP host:', this.getSipHost());
       console.log('📞 Extension:', config.extension);
 
       return new Promise((resolve, reject) => {
@@ -208,7 +256,8 @@ export class WebSocketSipService {
       console.log('═══════════════════════════════════════════════════════');
       console.log('📝 ========== STARTING SIP REGISTER ==========');
       console.log('📝 Extension:', this.config.extension);
-      console.log('📝 Server:', this.config.serverIp);
+      console.log('📝 Server (nhập):', this.config.serverIp);
+      console.log('📝 SIP host:', this.getSipHost());
       console.log('📝 Password Length:', this.config.password ? this.config.password.length : 0);
       console.log('📝 Password (first 2 chars):', this.config.password ? this.config.password.substring(0, 2) + '***' : 'MISSING');
       console.log('📝 WebSocket ReadyState:', this.ws.readyState);
@@ -227,14 +276,14 @@ export class WebSocketSipService {
       const branch = this.generateBranch();
       const fakeDomain = `${this.generateTag()}.invalid`;
 
-      const domainForFromTo = this.config.sipDomain || this.config.serverIp;
+      const domainForFromTo = this.getSipHost();
 
       const fromUri = `sip:${this.config.extension}@${domainForFromTo}`;
       const toUri = `sip:${this.config.extension}@${domainForFromTo}`;
       const contactUri = `sip:${this.config.extension}@${fakeDomain};transport=ws`;
 
       const register = [
-        `REGISTER sip:${this.config.serverIp} SIP/2.0`,
+        `REGISTER sip:${this.getSipHost()} SIP/2.0`,
         `Via: SIP/2.0/${this.config.useTls !== false ? 'WSS' : 'WS'} ${fakeDomain};branch=${branch}`,
         `Max-Forwards: 69`,
         `To: <${toUri}>`,
@@ -350,7 +399,7 @@ export class WebSocketSipService {
       const nonceMatch = wwwAuthLine.match(/nonce="([^"]+)"/i);
       const qopMatch = wwwAuthLine.match(/qop="([^"]+)"/i);
 
-      const realm = realmMatch ? realmMatch[1] : (this.config.sipDomain || this.config.serverIp);
+      const realm = realmMatch ? realmMatch[1] : this.getSipHost();
       const nonce = nonceMatch ? nonceMatch[1] : '';
       const qop = qopMatch ? qopMatch[1] : 'auth';
 
@@ -380,17 +429,17 @@ export class WebSocketSipService {
       // Format 4: sip:serverIp nhưng không có qop trong header (một số server có bug)
       let digestUri: string;
       if (this.registerUriFormatTried === 1 || this.registerUriFormatTried === 4) {
-        digestUri = `sip:${this.config.serverIp}`;
+        digestUri = `sip:${this.getSipHost()}`;
         if (this.registerUriFormatTried === 1) {
           console.log('🔐 Trying URI format 1 (sip:server):', digestUri);
         } else {
           console.log('🔐 Trying URI format 4 (sip:server, no qop in header):', digestUri);
         }
       } else if (this.registerUriFormatTried === 2) {
-        digestUri = `sip:${this.config.extension}@${this.config.serverIp}`;
+        digestUri = `sip:${this.config.extension}@${this.getSipHost()}`;
         console.log('🔐 Trying URI format 2 (sip:extension@server):', digestUri);
       } else {
-        digestUri = this.config.serverIp; // Chỉ domain, không có sip:
+        digestUri = this.getSipHost(); // Chỉ domain, không có sip:
         console.log('🔐 Trying URI format 3 (server only, no sip:):', digestUri);
       }
       
@@ -456,7 +505,7 @@ export class WebSocketSipService {
       const newBranch = this.generateBranch();
       const fakeDomain = `${this.generateTag()}.invalid`;
 
-      const domainForFromTo = this.config.sipDomain || this.config.serverIp;
+      const domainForFromTo = this.getSipHost();
       const fromUri = `sip:${this.config.extension}@${domainForFromTo}`;
       const toUri = `sip:${this.config.extension}@${domainForFromTo}`;
       const contactUri = `sip:${this.config.extension}@${fakeDomain};transport=ws`;
@@ -490,7 +539,7 @@ export class WebSocketSipService {
       // Parse To tag và CSeq từ 401 response
       const toHeaderMatch = message.match(/To:\s*<([^>]+)>;tag=([^\s\r\n]+)/i);
       const toTagFrom401 = toHeaderMatch ? toHeaderMatch[2] : '';
-      const toUriFrom401 = toHeaderMatch ? toHeaderMatch[1] : `sip:${this.config.extension}@${this.config.serverIp}`;
+      const toUriFrom401 = toHeaderMatch ? toHeaderMatch[1] : `sip:${this.config.extension}@${this.getSipHost()}`;
       
       // Parse CSeq từ 401 response (CSeq của REGISTER request gốc)
       const cseqMatch = message.match(/CSeq:\s*(\d+)\s+REGISTER/i);
@@ -519,7 +568,7 @@ export class WebSocketSipService {
       console.log('✅ ACK for 401 REGISTER sent!');
 
       const register = [
-        `REGISTER sip:${this.config.serverIp} SIP/2.0`,
+        `REGISTER sip:${this.getSipHost()} SIP/2.0`,
         `Via: SIP/2.0/${this.config!.useTls !== false ? 'WSS' : 'WS'} ${fakeDomain};branch=${newBranch}`,
         `Max-Forwards: 69`,
         `To: <${toUri}>`,
@@ -661,10 +710,12 @@ export class WebSocketSipService {
       if (method === 'INVITE') {
         console.log('✅ 200 OK for INVITE - Call answered!');
 
-        // ✅ Nếu đã xử lý 200 OK đầu tiên HOẶC đây là re-INVITE (CSeq > 1)
-        // → chỉ gửi ACK, KHÔNG gọi handle200OK (tránh setRemoteDescription lần 2 khi state=stable)
-        if (this.answered200OK || (!isNaN(cseqNumber) && cseqNumber > 1)) {
-          console.log('⚠️ Duplicate/re-INVITE 200 OK → only sending ACK, skipping handle200OK');
+        // Đã xử lý 200 OK (SDP + setRemote) rồi → chỉ ACK (bản retransmit hoặc trùng)
+        if (this.answered200OK) {
+          console.log(
+            '⚠️ Duplicate 200 OK (đã established) → chỉ gửi ACK, bỏ qua handle200OK',
+          );
+          this.captureDialogFromInviteOk(message);
           this.sendAck(message);
           return;
         }
@@ -725,6 +776,7 @@ export class WebSocketSipService {
    * Xử lý 200 OK response (QUAN TRỌNG!)
    */
   private async handle200OK(message: string) {
+    this.captureDialogFromInviteOk(message);
     try {
       console.log('🎯 Handling 200 OK...');
       
@@ -843,11 +895,16 @@ export class WebSocketSipService {
       
       const fromHeaderMatch = responseMessage.match(/From:\s*<([^>]+)>/);
       // Fallback From URI: dùng serverIp đúng như người dùng nhập (domain hoặc domain:port)
-      const fromUri = fromHeaderMatch ? fromHeaderMatch[1] : `sip:${this.config.extension}@${this.config.serverIp}`;
+      const fromUri = fromHeaderMatch ? fromHeaderMatch[1] : `sip:${this.config.extension}@${this.getSipHost()}`;
       
       // Parse Contact URI (ACK phải gửi đến Contact URI!)
       const contactMatch = responseMessage.match(/Contact:\s*<([^>]+)>/);
       const contactUri = contactMatch ? contactMatch[1] : null;
+
+      const cseqInviteMatch = responseMessage.match(/CSeq:\s*(\d+)\s+INVITE/i);
+      const inviteCSeq = cseqInviteMatch
+        ? parseInt(cseqInviteMatch[1], 10)
+        : 1;
       
       console.log('📤 Sending ACK...');
       console.log('📤 From URI:', fromUri);
@@ -867,7 +924,7 @@ export class WebSocketSipService {
         `To: <${toUri}>;tag=${toTag}`,  // To header vẫn giữ nguyên
         `From: <${fromUri}>;tag=${this.tag}`,
         `Call-ID: ${this.callId}`,
-        `CSeq: 1 ACK`,
+        `CSeq: ${inviteCSeq} ACK`,
         `Content-Length: 0`,
         '',
         ''
@@ -1009,6 +1066,7 @@ export class WebSocketSipService {
       this.lastDialedNumber = toNumber;
       this.inviteProxyAuthTried = false;
       this.lastInviteNonce = '';
+      this.resetInviteDialog();
 
       // Reset 200 OK flag for new call
       this.answered200OK = false;
@@ -1155,11 +1213,11 @@ export class WebSocketSipService {
 
       // Step 7: Build INVITE (format giống JsSIP/Angular)
       // Dùng nguyên giá trị serverIp (có thể là domain hoặc domain:port)
-      const fromUri = `sip:${this.config.extension}@${this.config.serverIp}`;
-      const toUri = `sip:${toNumber}@${this.config.serverIp}`;
+      const fromUri = `sip:${this.config.extension}@${this.getSipHost()}`;
+      const toUri = `sip:${toNumber}@${this.getSipHost()}`;
       const fakeDomain = `${this.generateTag()}.invalid`;
 
-      const inviteDomain = this.config.sipDomain || this.config.serverIp;
+      const inviteDomain = this.getSipHost();
       const toSipUri = `sip:${toNumber}@${inviteDomain}`;
       const fromSipUri = `sip:${this.config.extension}@${inviteDomain}`;
 
@@ -1204,7 +1262,7 @@ export class WebSocketSipService {
       console.error('❌ Message:', error?.message);
       console.error('❌ Stack:', error?.stack);
       console.error('━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━');
-      throw error;
+      throw upgradeWebRtcDebugError(error);
     }
   }
 
@@ -1215,30 +1273,49 @@ export class WebSocketSipService {
   async endCall(callId?: string): Promise<void> {
     try {
       console.log('📴 Ending call');
-      
-      // Send BYE
-      if (this.ws && this.ws.readyState === WebSocket.OPEN && this.config) {
-        // Dùng nguyên serverIp (domain hoặc domain:port)
-        const bye = [
-          `BYE sip:${this.config.extension}@${this.config.serverIp} SIP/2.0`,
+
+      const canSendBye =
+        this.ws &&
+        this.ws.readyState === WebSocket.OPEN &&
+        this.config &&
+        this.callId &&
+        this.remoteContactUri &&
+        this.remoteToHeader;
+
+      if (canSendBye) {
+        const byeCSeq = this.lastInviteCSeq + 1;
+        const lines: string[] = [
+          `BYE ${this.remoteContactUri} SIP/2.0`,
           `Via: SIP/2.0/${this.config!.useTls !== false ? 'WSS' : 'WS'} ${this.generateTag()}.invalid;branch=${this.generateBranch()}`,
-          `From: <sip:${this.config.extension}@${this.config.serverIp}>;tag=${this.tag}`,
-          `To: <sip:${this.config.extension}@${this.config.serverIp}>`,
+        ];
+        for (const rr of [...this.recordRoutes].reverse()) {
+          lines.push(`Route: ${rr}`);
+        }
+        lines.push(
+          `Max-Forwards: 69`,
+          `From: <sip:${this.config.extension}@${this.getSipHost()}>;tag=${this.tag}`,
+          `To: ${this.remoteToHeader}`,
           `Call-ID: ${this.callId}`,
-          `CSeq: 2 BYE`,
+          `CSeq: ${byeCSeq} BYE`,
           `Content-Length: 0`,
           '',
-          ''
-        ].join('\r\n');
-        
+          '',
+        );
+        const bye = lines.join('\r\n');
         this.ws.send(bye);
+        console.log('📤 BYE sent', {byeCSeq, requestUri: this.remoteContactUri});
+      } else if (this.callId && !this.remoteContactUri) {
+        console.log(
+          '📴 Chưa có 200 OK (không có dialog) — không gửi BYE, chỉ cleanup',
+        );
       }
-      
+
       this.cleanup();
       this.notifyCallStateChange('ended');
-      
     } catch (error) {
       console.error('Error ending call:', error);
+      this.cleanup();
+      this.notifyCallStateChange('ended');
     }
   }
 
@@ -1254,6 +1331,7 @@ export class WebSocketSipService {
     this.callId = '';
     this.currentCallInfo = null;
     this.answered200OK = false; // Reset flag
+    this.resetInviteDialog();
   }
 
   async stop(): Promise<void> {
@@ -1292,14 +1370,14 @@ export class WebSocketSipService {
       // Parse To tag từ 407 response (cần cho ACK)
       const toHeaderMatch = message.match(/To:\s*<([^>]+)>;tag=([^\s\r\n]+)/i);
       const toTagFrom407 = toHeaderMatch ? toHeaderMatch[2] : '';
-      const inviteDomain = this.config.sipDomain || this.config.serverIp;
+      const inviteDomain = this.getSipHost();
       const toUriFrom407 = toHeaderMatch ? toHeaderMatch[1] : `sip:${this.lastDialedNumber}@${inviteDomain}`;
 
       const realmMatch = proxyAuthLine.match(/realm="([^"]+)"/i);
       const nonceMatch = proxyAuthLine.match(/nonce="([^"]+)"/i);
       const qopMatch = proxyAuthLine.match(/qop="([^"]+)"/i);
 
-      const realm = realmMatch ? realmMatch[1] : (this.config.sipDomain || this.config.serverIp);
+      const realm = realmMatch ? realmMatch[1] : this.getSipHost();
 
       const nonce = nonceMatch ? nonceMatch[1] : '';
       const qop = qopMatch ? qopMatch[1] : 'auth';
@@ -1443,14 +1521,14 @@ export class WebSocketSipService {
 
       const toHeaderMatch = message.match(/To:\s*<([^>]+)>;tag=([^\s\r\n]+)/i);
       const toTagFrom401 = toHeaderMatch ? toHeaderMatch[2] : '';
-      const inviteDomain = this.config.sipDomain || this.config.serverIp;
+      const inviteDomain = this.getSipHost();
       const toUriFrom401 = toHeaderMatch ? toHeaderMatch[1] : `sip:${this.lastDialedNumber}@${inviteDomain}`;
 
       const realmMatch = wwwAuthLine.match(/realm="([^"]+)"/i);
       const nonceMatch = wwwAuthLine.match(/nonce="([^"]+)"/i);
       const qopMatch = wwwAuthLine.match(/qop="([^"]+)"/i);
 
-      const realm = realmMatch ? realmMatch[1] : (this.config.sipDomain || this.config.serverIp);
+      const realm = realmMatch ? realmMatch[1] : this.getSipHost();
       const nonce = nonceMatch ? nonceMatch[1] : '';
       const qop = qopMatch ? qopMatch[1] : 'auth';
 

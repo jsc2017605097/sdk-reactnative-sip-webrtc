@@ -23,7 +23,8 @@
     "react-native-safe-area-context": "^4.8.0",
     "react-native-screens": "3.27.0",
     "react-native-sip-webrtc": "file:./libs/react-native-sip-webrtc",
-    "react-native-webrtc": "^118.0.0"
+    "react-native-webrtc": "^118.0.0",
+    "socket.io-client": "^4.8.3"
   },
   "devDependencies": {
     "@babel/core": "^7.12.9",

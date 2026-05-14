@@ -150,12 +150,17 @@ asterisk -rx "pjsip show contacts"
 
 ## 7. Kết nối từ App
 
-| Trường | Giá trị (dev WS) | Giá trị (production WSS) |
-|--------|-------------------|--------------------------|
-| Server IP | `<ip>:8088` | `<ip>:8089` |
-| Extension | `1001` | `1001` |
-| Password | `1001pass` | `1001pass` |
-| useTls | `false` | `true` (mặc định) |
+Chỉ cần nhập **domain** (ví dụ `vts.telehub.com.vn`): app tự ghép **`wss://<domain>:4443/`** (cổng và path mặc định giống JsSIP). SIP REGISTER / From / To dùng đúng domain đó (không kèm cổng).
+
+| Trường trên app | Telehub / WSS mặc định | Asterisk/FreePBX nội bộ |
+|-----------------|------------------------|-------------------------|
+| Domain PBX | `vts.telehub.com.vn` | Nhập đủ: `172.16.2.245:8089/ws` (host + cổng HTTP + path `/ws`) |
+| Extension | số máy nhánh | ví dụ `999` |
+| Password | mật khẩu extension | mật khẩu extension |
+
+Đổi cổng/path mặc định khi chỉ nhập domain: sửa `libs/react-native-sip-webrtc/config/pbxConnectionDefaults.ts` (`DEFAULT_WSS_PORT`, `DEFAULT_WS_PORT`, `DEFAULT_WEBSOCKET_PATH`).
+
+**WS không TLS (dev):** SDK mặc định WSS; cần `useTls: false` trong `PBXConfig` (hiện chưa có trên form đăng nhập) hoặc dùng reverse proxy WSS.
 
 ## Troubleshooting
 
