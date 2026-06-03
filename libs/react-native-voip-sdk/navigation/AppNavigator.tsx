@@ -9,6 +9,13 @@ import {LoginScreen} from '../screens/LoginScreen';
 import {ContactsScreen} from '../screens/ContactsScreen';
 import {KeypadScreen} from '../screens/KeypadScreen';
 import {CallScreen} from '../screens/CallScreen';
+import {PBXConfig} from '../types';
+
+export interface AppNavigatorProps {
+  initialConfig?: PBXConfig;
+  /** Khi true và có initialConfig: vào thẳng Main, không hiện Login */
+  skipLoginScreen?: boolean;
+}
 
 const Stack = createNativeStackNavigator();
 const Tab = createBottomTabNavigator();
@@ -48,7 +55,10 @@ const MainTabs = () => {
   );
 };
 
-export const AppNavigator = () => {
+export const AppNavigator = ({
+  initialConfig,
+  skipLoginScreen = false,
+}: AppNavigatorProps) => {
   const [isLoggedIn, setIsLoggedIn] = useState(false);
   const [isLoading, setIsLoading] = useState(true);
   const navigationRef = useRef<any>(null);
@@ -72,18 +82,16 @@ export const AppNavigator = () => {
   const checkLoginStatus = async () => {
     console.log('🔍 Checking login status...');
     try {
+      if (initialConfig) {
+        await StorageService.savePBXConfig(initialConfig);
+        console.log('📦 Applied initialConfig from host app');
+        setIsLoggedIn(skipLoginScreen);
+        return;
+      }
+
       const config = await StorageService.getPBXConfig();
       console.log('📦 Saved config:', config ? 'Found' : 'Not found');
-      
-      if (config) {
-        // SKIP auto-reconnect để tránh timeout
-        // User sẽ login lại manually
-        console.log('⏭️ Skipping auto-reconnect, showing login screen');
-        setIsLoggedIn(false);
-      } else {
-        console.log('🔑 No config, showing login screen');
-        setIsLoggedIn(false);
-      }
+      setIsLoggedIn(false);
     } catch (error) {
       console.error('❌ Error checking login status:', error);
       setIsLoggedIn(false);

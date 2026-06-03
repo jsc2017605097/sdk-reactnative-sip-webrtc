@@ -8,7 +8,7 @@
  */
 
 import React from 'react';
-import { AppNavigator } from 'react-native-sip-webrtc';
+import { AppNavigator } from 'react-native-voip-sdk';
 
 const App = () => {
   return <AppNavigator />;

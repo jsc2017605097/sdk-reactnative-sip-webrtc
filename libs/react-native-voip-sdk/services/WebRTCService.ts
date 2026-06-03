@@ -75,7 +75,7 @@ export class WebRTCService {
         },
       };
 
-      CallKeep.setup(options);
+      CallKeep.setup(options as never);
       CallKeep.setAvailable(true);
 
       // Xử lý sự kiện từ CallKeep
@@ -371,7 +371,7 @@ export class WebRTCService {
       }
 
       // Xử lý ICE candidates
-      this.peerConnection.onicecandidate = (event) => {
+      this.peerConnection.onicecandidate = (event: any) => {
         if (event.candidate && this.socket && this.currentCall) {
           this.socket.emit('ice-candidate', {
             to: this.currentCall.remoteNumber,
@@ -382,7 +382,7 @@ export class WebRTCService {
       };
 
       // Xử lý remote stream
-      this.peerConnection.ontrack = (event) => {
+      this.peerConnection.ontrack = (event: any) => {
         if (event.streams && event.streams[0]) {
           this.remoteStream = event.streams[0];
           console.log('Received remote stream');

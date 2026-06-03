@@ -1,8 +1,8 @@
-# react-native-sip-webrtc
+# react-native-voip-sdk
 
 > 📞 Professional React Native VoIP/SIP SDK with WebRTC - Complete solution for SIP calling in React Native
 
-[![npm version](https://img.shields.io/npm/v/react-native-sip-webrtc.svg)](https://www.npmjs.com/package/react-native-sip-webrtc)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 
 ---
@@ -20,6 +20,43 @@
 - [Troubleshooting](#-troubleshooting)
 - [Lưu ý quan trọng](#️-lưu-ý-quan-trọng)
 - [License](#-license)
+
+---
+
+## Cài đặt (consumer)
+
+1. Cài peer dependencies (xem [docs/version-matrix.md](../../docs/version-matrix.md))
+2. Cài SDK:
+
+```bash
+npm install ./react-native-voip-sdk-1.0.0.tgz
+# hoặc: npm install file:../path/to/libs/react-native-voip-sdk
+```
+
+3. iOS: `cd ios && pod install`
+4. Android: thêm permissions (INTERNET, RECORD_AUDIO, MODIFY_AUDIO_SETTINGS, …) — tham khảo `android/app/src/main/AndroidManifest.xml` của app mẫu
+
+**Lưu ý:** Sau khi cài SDK từ source, chạy `npm run build` trong thư mục package (hoặc dùng bản `.tgz` đã build sẵn).
+
+## Quick Start (config từ host)
+
+`AppNavigator` **đã có** `NavigationContainer` — không bọc thêm bên ngoài.
+
+```tsx
+import { AppNavigator } from 'react-native-voip-sdk';
+import type { PBXConfig } from 'react-native-voip-sdk';
+
+const config: PBXConfig = {
+  serverIp: 'pbx.example.com:8089/ws',
+  extension: '101',
+  password: 'secret',
+  useTls: true,
+};
+
+export default () => (
+  <AppNavigator initialConfig={config} skipLoginScreen />
+);
+```
 
 ---
 

@@ -121,7 +121,7 @@ export class WebSocketSipService {
    */
   private notifyCallStateChange(state: CallState, callInfo?: Partial<CallInfo>) {
     const fullCallInfo: CallInfo = {
-      callId: this.callId,
+      id: this.callId || callInfo?.id || '',
       remoteNumber: callInfo?.remoteNumber || '',
       direction: callInfo?.direction || 'outgoing',
       state: state,
@@ -174,11 +174,10 @@ export class WebSocketSipService {
 
         let connected = false;
 
-        this.ws.onopen = (event) => {
+        this.ws.onopen = () => {
           connected = true;
           console.log('✅✅✅ WebSocket CONNECTED! ✅✅✅');
           console.log('🔌 ReadyState:', this.ws?.readyState);
-          console.log('🔌 Event:', event);
           
           // ✅ Tự động REGISTER sau khi WebSocket connect thành công
           console.log('📝 Auto-registering SIP after WebSocket connection...');
@@ -605,14 +604,6 @@ export class WebSocketSipService {
    */
   getCurrentCall(): CallInfo | null {
     return this.currentCallInfo;
-  }
-
-  /**
-   * ANSWER CALL (CallScreen cần)
-   */
-  async answerCall(callId?: string): Promise<void> {
-    console.log('📞 answerCall - TODO: implement');
-    // TODO: Implement answer logic
   }
 
   /**
@@ -1096,7 +1087,7 @@ export class WebSocketSipService {
       };
 
       // Setup ontrack listener để debug đường audio remote
-      this.pc.ontrack = (event) => {
+      this.pc.ontrack = (event: any) => {
         try {
           console.log('🎧 ontrack event fired!');
           console.log('🎧 Track kind:', event.track.kind);
@@ -1175,7 +1166,7 @@ export class WebSocketSipService {
         let candidateCount = 0;
         
         // Listen for ICE candidates
-        this.pc!.onicecandidate = (event) => {
+        this.pc!.onicecandidate = (event: any) => {
           if (event.candidate) {
             candidateCount++;
             console.log(`🧊 ICE candidate #${candidateCount}:`, event.candidate.candidate.substring(0, 50));
@@ -1266,7 +1257,7 @@ export class WebSocketSipService {
     }
   }
 
-  async answerCall(): Promise<void> {
+  async answerCall(_callId?: string): Promise<void> {
     console.log('📞 answerCall - TODO: implement');
   }
 
@@ -1761,10 +1752,11 @@ export class WebSocketSipService {
     }
 
     function hex(x: number[]) {
+      const out: string[] = [];
       for (let i = 0; i < x.length; i++) {
-        x[i] = rhex(x[i]);
+        out.push(rhex(x[i]));
       }
-      return x.join('');
+      return out.join('');
     }
 
     return hex(md51(str));

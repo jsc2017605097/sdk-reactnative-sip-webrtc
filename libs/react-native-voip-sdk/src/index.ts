@@ -1,5 +1,6 @@
 // Export all components
 export { AppNavigator } from '../navigation/AppNavigator';
+export type { AppNavigatorProps } from '../navigation/AppNavigator';
 export { LoginScreen } from '../screens/LoginScreen';
 export { ContactsScreen } from '../screens/ContactsScreen';
 export { KeypadScreen } from '../screens/KeypadScreen';
