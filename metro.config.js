@@ -10,8 +10,11 @@ const path = require('path');
 const root = __dirname;
 const sdkRoot = path.resolve(root, 'libs/react-native-voip-sdk');
 
-// Escape special chars for use in RegExp (handles Windows backslashes too)
-const escapeForRegex = str => str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+// Normalize to forward slashes — avoids invalid RegExp on Windows (backslash in char classes)
+const blockSdkNodeModules = path
+  .join(sdkRoot, 'node_modules')
+  .replace(/\\/g, '/')
+  .replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 module.exports = {
   // Watch SDK source so Metro picks up changes during dev
@@ -29,11 +32,7 @@ module.exports = {
 
     // Block Metro from entering SDK's own node_modules entirely.
     // SDK ships dist/ (compiled JS); its node_modules are only for tsc build.
-    blockList: [
-      new RegExp(
-        `^${escapeForRegex(sdkRoot)}[/\\\\]node_modules[/\\\\].*`,
-      ),
-    ],
+    blockList: [new RegExp(`^${blockSdkNodeModules}/.*`)],
   },
 
   transformer: {
